@@ -863,6 +863,10 @@ async function photoDelete(id) {
     tx.onerror = () => rej(tx.error);
   });
 }
+async function photoDeleteByProject(projectId) {
+  const list = await photoGetByProject(projectId);
+  for (const p of list) await photoDelete(p.id);
+}
 async function photoUpdateCaption(id, caption) {
   const db = await photoDB();
   return new Promise((res, rej) => {
@@ -1006,12 +1010,16 @@ export default function COPESurveyRecorder() {
   };
   const renameProject = (id, name) => setProjects((prev) => prev.map((p) => p.id === id ? { ...p, customName: name } : p));
   const deleteProject = (id) => {
-    setProjects((prev) => {
-      const rest = prev.filter((p) => p.id !== id);
-      if (rest.length === 0) { const np = { id: newId(), customName: "", createdAt: Date.now(), updatedAt: Date.now(), data: emptyData() }; setActiveId(np.id); return [np]; }
+    const rest = projects.filter((p) => p.id !== id);
+    if (rest.length === 0) {
+      const np = { id: newId(), customName: "", createdAt: Date.now(), updatedAt: Date.now(), data: emptyData() };
+      setProjects([np]); setActiveId(np.id);
+    } else {
+      setProjects(rest);
       if (id === realActiveId) setActiveId(rest[0].id);
-      return rest;
-    });
+    }
+    // 一併刪除該標的照片，避免 IndexedDB 殘留佔用手機空間
+    photoDeleteByProject(id).catch(() => {});
   };
 
   // 申請持久儲存：降低 iOS 久未開啟時清除資料與照片的機率
@@ -1486,10 +1494,10 @@ export default function COPESurveyRecorder() {
                   <Field label="樓板"><Select v={b.floorSlab} on={(v)=>updateBuilding(i,"floorSlab",v)} opts={["RC樓板","鋼承板(鋼浪板)","木構","其他"]} /></Field>
                   <Field label="防火被覆"><Select v={b.fireproof} on={(v)=>updateBuilding(i,"fireproof",v)} opts={["有","無","不適用"]} /></Field>
                 </Grid2>
-                <Field label="外牆材質"><Select v={b.wall} on={(v)=>updateBuilding(i,"wall",v)} opts={["RC/水泥","彩色鋼板","玻璃帷幕","紅磚","夾心板(EPS/PU/岩棉)"]} /></Field>
+                <Field label="外牆材質"><Select v={b.wall} on={(v)=>updateBuilding(i,"wall",v)} opts={["RC/水泥","彩色鋼板","玻璃帷幕","紅磚","夾心板(EPS/PU/岩棉)","其他"]} /></Field>
                 <Field label="屋頂結構"><Select v={b.roof} on={(v)=>updateBuilding(i,"roof",v)} opts={["RC平屋頂","鋼構鐵皮斜屋頂","鋼構採光罩","其他"]} /></Field>
                 <Field label="防火區劃"><Select v={b.compartment} on={(v)=>updateBuilding(i,"compartment",v)} opts={["良好","部分","無"]} /></Field>
-                <Field label="內部隔間材質"><Select v={b.partition} on={(v)=>updateBuilding(i,"partition",v)} opts={["防火磚牆","輕質白磚","石膏板(防火)","金屬夾心板(EPS/PU)","岩棉夾心板","無隔間"]} /></Field>
+                <Field label="內部隔間材質"><Select v={b.partition} on={(v)=>updateBuilding(i,"partition",v)} opts={["RC/混凝土牆","防火磚牆","輕質白磚","石膏板(防火)","矽酸鈣板(防火)","金屬夾心板(EPS/PU)","岩棉夾心板","木作/可燃隔間","無隔間","其他"]} /></Field>
                 <Field label="防火時效"><Select v={b.fireRating} on={(v)=>updateBuilding(i,"fireRating",v)} opts={["1小時","2小時","3小時","無時效","不明"]} /></Field>
                 <Grid2>
                   <Field label="水平防火填塞(貫穿樓板)"><Select v={b.sealH} on={(v)=>updateBuilding(i,"sealH",v)} opts={["完整","部分","無"]} /></Field>
@@ -1753,7 +1761,7 @@ export default function COPESurveyRecorder() {
           <Section title="Round 3 · 消防系統" hint="下拉選填 + 幫浦可新增多台。">
             <RelatedNotes notes={notesForPage("fire")} canMerge={true} onMerge={(n)=>mergeNote(n,"fire")} />
             <div style={S.subTitle}>火警探測系統</div>
-            <Field label="探測器種類（可複選）"><MultiSelect v={data.fire.detectorType} on={(v)=>setFire("detectorType",v)} opts={["定溫","差動","偵煙","火焰","複合式"]} /></Field>
+            <Field label="探測器種類（可複選）"><MultiSelect v={data.fire.detectorType} on={(v)=>{ const prev = data.fire.detectorType || []; setFire("detectorType", v.includes("無") && !prev.includes("無") ? ["無"] : v.filter((x)=>x!=="無" || v.length===1)); }} opts={["定溫","差動","偵煙","火焰","複合式","無"]} /></Field>
             <Grid2>
               <Field label="受信總機位置"><Inp v={data.fire.detectorPanel} on={(v)=>setFire("detectorPanel",v)} ph="1樓警衛室" /></Field>
               <Field label="24小時有人監控"><Select v={data.fire.detectorManned} on={(v)=>setFire("detectorManned",v)} opts={["是","否"]} /></Field>
@@ -1847,6 +1855,7 @@ export default function COPESurveyRecorder() {
               <div style={S.matrixNote}>{EXPOSURE_MATRIX.note}</div>
             </div>
             <Field label="整體外部曝露等級"><Seg v={data.exposure.overall} on={(v)=>set("exposure","overall",v)} opts={["A","B","C","D"]} /></Field>
+            <PhotoSection projectId={realActiveId} page="exposure" />
           </Section>
         )}
 
@@ -2003,7 +2012,7 @@ function StepExport({ data, projectId, persisted, exportView, setExportView, onI
     const stamp = data.identity.surveyDate || new Date().toISOString().slice(0, 10);
     return `${name}_COPE_${stamp}`;
   };
-  const pageLabel = { buildings: "建築物", personnel: "人員管制", core: "業別核心", utility: "公用設備", storage: "貨物儲存", fire: "消防系統" };
+  const pageLabel = { buildings: "建築物", personnel: "人員管制", core: "業別核心", utility: "公用設備", storage: "貨物儲存", fire: "消防系統", exposure: "外部曝露" };
 
   // 在新分頁開啟風險摘要（可列印 / 另存 PDF / 分享給核保）
   const openRiskSummary = () => {
@@ -2531,7 +2540,9 @@ function buildRiskDigest(d) {
 
   // ---- ② 四項儀表燈號 ----
   const f = d.fire || {};
-  const detectorOn = (f.detectorType || []).length > 0;
+  const detTypes = (f.detectorType || []).filter((t) => t !== "無");
+  const detectorOn = detTypes.length > 0;
+  const detectorNone = !detectorOn && (f.detectorType || []).includes("無");
   // 撒水
   let sprinklerLight = { v: "—", light: "gray" };
   if (f.sprinkler === "有") {
@@ -2541,7 +2552,7 @@ function buildRiskDigest(d) {
     else sprinklerLight = { v: "有", light: "green" };
   } else if (f.sprinkler === "無") sprinklerLight = { v: "無", light: "red" };
   // 火警偵測
-  const detectorLight = detectorOn ? { v: (f.detectorType || []).join("、"), light: "green" } : (f.sprinkler || f.detectorType ? { v: "無", light: "red" } : { v: "—", light: "gray" });
+  const detectorLight = detectorOn ? { v: detTypes.join("、"), light: "green" } : (detectorNone ? { v: "無", light: "red" } : { v: "—", light: "gray" });
   // 建築結構（優先看主製程棟，取最差；未標主棟則看全部）
   let structLight = { v: "—", light: "gray" };
   const bs = d.buildings || [];
@@ -2565,9 +2576,9 @@ function buildRiskDigest(d) {
     }
   }
   // 外部曝露（依外部曝露頁 overall）
-  const expMap = { "低": "green", "無": "green", "中": "yellow", "高": "red" };
+  const expMap = { A: "green", B: "yellow", C: "red", D: "red" };
   const expV = (d.exposure && d.exposure.overall) || "";
-  const exposureLight = { v: expV || "—", light: expMap[expV] || "gray" };
+  const exposureLight = { v: expV ? (GRADE_TEXT[expV] || expV) : "—", light: expMap[expV] || "gray" };
 
   const gauges = [
     { label: "自動撒水", ...sprinklerLight },
@@ -2583,6 +2594,7 @@ function buildRiskDigest(d) {
     if (b.mainStruct === "鐵皮結構") addFlag("重大", "主結構為鐵皮", w);
     if (b.mainStruct === "SC鋼骨" && b.fireproof === "無") addFlag("重大", "鋼骨結構無防火被覆", w);
     if (b.partition === "金屬夾心板(EPS/PU)") addFlag("重大", "內部隔間為EPS/PU可燃夾心板", w);
+    if (b.partition === "木作/可燃隔間") addFlag("注意", "內部隔間為木作/可燃材質", w);
     if (b.compartment === "無") addFlag("重大", "無防火區劃", w);
     if (b.rooftop === "有" && (b.rooftopMat === "鐵皮" || b.rooftopMat === "夾心板")) addFlag("注意", `頂樓加蓋為${b.rooftopMat}`, w);
     if (b.annex === "有" && b.annexSep === "無") addFlag("注意", "附著建築物與主建物無防火分隔", w);
@@ -2601,7 +2613,7 @@ function buildRiskDigest(d) {
   if (d.storage?.forkChargeTime === "過夜充電(無人看管)") addFlag("重大", "電動堆高機過夜無人看管充電", "儲存·堆高機");
   // 消防類
   if (f.sprinkler === "無") addFlag("重大", "無自動撒水系統", "消防");
-  if ((f.sprinkler || f.detectorType) && !detectorOn) addFlag("重大", "無火警自動偵測", "消防");
+  if (detectorNone) addFlag("重大", "無火警自動偵測", "消防");
   const waterTotal = (f.waterSources || []).reduce((s, x) => s + (Number(x.capacity) || 0), 0);
   if ((f.waterSources || []).length && waterTotal === 0) addFlag("注意", "消防水源未記錄容量", "消防");
   // 製程類（schema 業別）
@@ -2628,7 +2640,7 @@ function buildRiskDigest(d) {
     }),
     water: waterTotal ? `合計${addComma(waterTotal)}噸` : "",
     sprinkler: sprinklerLight.v,
-    detector: detectorOn ? (f.detectorType || []).join("、") : "無",
+    detector: detectorOn ? detTypes.join("、") : (detectorNone ? "無" : "未填"),
     special: f.special === "有" ? (f.specialType || []).join("、") : "無",
     brigade: f.brigadeDist ? `${f.brigadeDist} km` : "",
   };
@@ -2649,7 +2661,7 @@ function buildRiskDigest(d) {
   if (!bs.length) todo.push("尚未記錄任何建築物");
   if (!(d.storage?.warehouses || []).length) todo.push("尚未記錄任何倉庫");
   if (!f.sprinkler) todo.push("自動撒水未填");
-  if (!detectorOn && !f.detectorType) todo.push("火警偵測未填");
+  if (!detectorOn && !detectorNone) todo.push("火警偵測未填");
   if (!(f.pumps || []).length) todo.push("消防幫浦未記錄");
   if (!(f.waterSources || []).length) todo.push("消防水源未記錄");
   if (!expV) todo.push("外部曝露綜合判定未填");
